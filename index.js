@@ -159,33 +159,6 @@ function messageOf(error) {
   }
 }
 
-/**
- * 复用宿主连接层的拒绝策略（CSRF / 来源校验等）。
- *
- * 语义对齐官方插件（fail-closed）：
- *  - connection 服务不可得或守卫抛错 → 403；
- *  - 守卫返回数字 / {status} → 按该状态码拒绝；undefined/null/false → 放行。
- */
-function rejectRequest(ctx, req) {
-  let connection
-  try {
-    connection = ctx.get?.('connection')
-  } catch {
-    return 403
-  }
-  const guard = connection?.requestRejection
-  if (typeof guard !== 'function') return 403
-  try {
-    const result = guard.call(connection, req)
-    if (result === undefined || result === null || result === false) return undefined
-    if (typeof result === 'number') return result
-    if (typeof result === 'object' && Number.isFinite(result.status)) return result.status
-    return 403
-  } catch {
-    return 403
-  }
-}
-
 function readBody(req, res) {
   return new Promise((resolve, reject) => {
     const chunks = []
@@ -232,15 +205,6 @@ function sendJson(res, status, value) {
 function createRouteHandler(ctx, options, enhance) {
   return (req, res) => {
     void (async () => {
-      const rejection = rejectRequest(ctx, req)
-      if (rejection !== undefined) {
-        sendJson(res, rejection, {
-          success: false,
-          code: rejection === 401 ? 'unauthorized' : 'forbidden',
-          error: 'request rejected',
-        })
-        return
-      }
       if (req.method !== 'POST') {
         res.writeHead(405, { allow: 'POST' })
         res.end()
@@ -428,6 +392,7 @@ export function apply(ctx, config) {
       server.register({
         kind: 'exact',
         path: ROUTE_PATH,
+        auth: 'required',
         handler: createRouteHandler(ctx, options, enhance),
       })
     if (typeof c.effect === 'function') c.effect(registerRoute)

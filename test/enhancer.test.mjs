@@ -6,7 +6,7 @@ import { apply, name, inject } from '../index.js'
 /**
  * 构造一个最小可用的假 ctx：
  *  - tools.register 收集注册项
- *  - get(name) 返回 llm / agentDefaultModel / connection / webServer
+ *  - get(name) 返回 llm / agentDefaultModel / webServer
  *  - inject(names, fn) 立即以自身调用回调
  */
 function makeCtx(options = {}) {
@@ -25,8 +25,6 @@ function makeCtx(options = {}) {
       if (key === 'agentDefaultModel') {
         return { currentSelection: () => options.selection }
       }
-      // connection: null 模拟服务缺失；undefined 走默认放行守卫（测试挂具便利）。
-      if (key === 'connection') return options.connection === null ? undefined : options.connection
       if (key === 'webServer') return options.webServer
       return undefined
     },
@@ -266,6 +264,7 @@ test('注册 webServer 路由', () => {
   assert.equal(routes[0].kind, 'exact')
   assert.equal(routes[0].path, '/prompt-enhance')
   assert.equal(typeof routes[0].handler, 'function')
+  assert.equal(routes[0].auth, 'required')
 })
 
 test('webServer 缺失时静默跳过', () => {
@@ -285,8 +284,6 @@ import net from 'node:net'
 async function startServer(ctxOptions, config) {
   let route
   const { ctx } = makeCtx({
-    // 正常路径测试默认放行；fail-closed 用例显式覆盖 connection。
-    connection: { requestRejection: () => undefined },
     ...ctxOptions,
     webServer: {
       register(def) {
@@ -367,63 +364,6 @@ test('空 text 返回 empty_input 而不是 5xx', async () => {
   }
 })
 
-test('宿主连接层拒绝时返回其状态码', async () => {
-  const { server, url } = await startServer({
-    selection: { provider: 'p', model: 'm' },
-    llm: { stream: () => textStream('x') },
-    connection: { requestRejection: () => 403 },
-  })
-  try {
-    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ text: 'x' }) })
-    assert.equal(response.status, 403)
-    const data = await response.json()
-    assert.equal(data.code, 'forbidden')
-  } finally {
-    server.close()
-  }
-})
-
-test('宿主没有 connection 服务时 fail-closed 403（对齐官方）', async () => {
-  const { server, url } = await startServer({
-    selection: { provider: 'p', model: 'm' },
-    llm: { stream: () => textStream('ok') },
-    connection: null,
-  })
-  try {
-    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ text: 'x' }) })
-    assert.equal(response.status, 403)
-  } finally {
-    server.close()
-  }
-})
-
-test('connection 服务存在但没有守卫时 fail-closed 403', async () => {
-  const { server, url } = await startServer({
-    selection: { provider: 'p', model: 'm' },
-    llm: { stream: () => textStream('ok') },
-    connection: {},
-  })
-  try {
-    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ text: 'x' }) })
-    assert.equal(response.status, 403)
-  } finally {
-    server.close()
-  }
-})
-
-test('守卫抛错时 fail-closed 返回 403', async () => {
-  const { server, url } = await startServer({
-    selection: { provider: 'p', model: 'm' },
-    llm: { stream: () => textStream('x') },
-    connection: { requestRejection: () => { throw new Error('guard exploded') } },
-  })
-  try {
-    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ text: 'x' }) })
-    assert.equal(response.status, 403)
-  } finally {
-    server.close()
-  }
-})
 test('回归：截断流（无 finish 帧）判 llm_error', async () => {
   const { ctx, registered } = makeCtx({
     selection: { provider: 'p', model: 'm' },
@@ -522,22 +462,6 @@ test('回归：裸 model-id 且无默认模型时不可路由', async () => {
   apply(ctx, {})
   const out = await captureTool(registered).execute({ text: 'x', model: 'plain-id' }, {})
   assert.equal(out.code, 'llm_unavailable')
-})
-
-test('回归：守卫返回 401 时 code 为 unauthorized', async () => {
-  const { server, url } = await startServer({
-    selection: { provider: 'p', model: 'm' },
-    llm: { stream: () => textStream('x') },
-    connection: { requestRejection: () => 401 },
-  })
-  try {
-    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ text: 'x' }) })
-    assert.equal(response.status, 401)
-    const data = await response.json()
-    assert.equal(data.code, 'unauthorized')
-  } finally {
-    server.close()
-  }
 })
 
 test('回归：成功路径使用真实 failure 帧形状不误伤', async () => {
